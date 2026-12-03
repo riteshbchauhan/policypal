@@ -1,5 +1,5 @@
 # Session: Environment & Project Setup
-- **Tool / Model:** Google Antigravity / Gemini 4 Hydrogen
+- **Tool / Model:** Google Antigravity 
 - **Date:** 2026-12-03
 
 ---
