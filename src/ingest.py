@@ -8,6 +8,7 @@ and resolves version/supersession relationships across policy families.
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 from dataclasses import asdict, dataclass, field
@@ -581,14 +582,35 @@ def ingest_corpus(
     return chunks
 
 
-def _run_quick_test() -> None:
-    """Ingest corpus and print verification output for versions, citations, and tables."""
-    chunks = ingest_corpus()
+def build_index(
+    corpus_dir: Path = DEFAULT_CORPUS_DIR,
+    chunks_path: Path = DEFAULT_CHUNKS_PATH,
+    embeddings_path: Path | None = None,
+    skip_embed: bool = False,
+) -> tuple[list[PolicyChunk], Path | None]:
+    """Run full ingestion: parse/chunk corpus and optionally generate embeddings."""
+    chunks = ingest_corpus(corpus_dir=corpus_dir, output_path=chunks_path)
+    if skip_embed:
+        return chunks, None
+
+    from src.embed import DEFAULT_EMBEDDINGS_PATH, embed_chunks
+
+    target_emb_path = embeddings_path or DEFAULT_EMBEDDINGS_PATH
+    matrix = embed_chunks(chunks_path=chunks_path, embeddings_path=target_emb_path)
+    print(
+        f"Embedded {matrix.shape[0]} chunks (dim={matrix.shape[1]}, dtype={matrix.dtype}) "
+        f"-> {target_emb_path}"
+    )
+    return chunks, target_emb_path
+
+
+def _print_verification_summary(chunks: list[PolicyChunk], chunks_path: Path) -> None:
+    """Print verification output for versions, citations, and tables."""
     docs_seen: dict[str, PolicyChunk] = {}
     for chunk in chunks:
         docs_seen.setdefault(chunk.doc_id, chunk)
 
-    print(f"Ingested {len(docs_seen)} documents into {len(chunks)} chunks -> {DEFAULT_CHUNKS_PATH}")
+    print(f"Ingested {len(docs_seen)} documents into {len(chunks)} chunks -> {chunks_path}")
     print("\n--- Document Metadata & Version Status ---")
     for doc_id in sorted(docs_seen):
         c = docs_seen[doc_id]
@@ -606,5 +628,20 @@ def _run_quick_test() -> None:
         print(c.text)
 
 
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Ingest PolicyPal corpus and build embeddings.")
+    parser.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS_DIR)
+    parser.add_argument("--chunks", type=Path, default=DEFAULT_CHUNKS_PATH)
+    parser.add_argument("--skip-embed", action="store_true", help="Parse and chunk only without calling Gemini embeddings.")
+    args = parser.parse_args()
+
+    chunks, _ = build_index(
+        corpus_dir=args.corpus,
+        chunks_path=args.chunks,
+        skip_embed=args.skip_embed,
+    )
+    _print_verification_summary(chunks, args.chunks)
+
+
 if __name__ == "__main__":
-    _run_quick_test()
+    main()

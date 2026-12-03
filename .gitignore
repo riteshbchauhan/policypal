@@ -10,13 +10,14 @@ __pycache__/
 .pytest_cache/
 
 # Local vector stores & build artifacts
+data/processed/
 chroma_db/
 qdrant_storage/
 faiss_index/
-data/processed/
 *.sqlite3
 
 # OS / IDE
 .DS_Store
+Thumbs.db
 .vscode/
 .idea/
