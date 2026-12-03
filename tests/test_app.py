@@ -16,6 +16,7 @@ load_dotenv()
 from src.api import app
 from src.generator import AskResponse, Citation, PolicyGenerator, REFUSAL_MESSAGE, _post_process_response
 from src.ingest import DEFAULT_CORPUS_DIR, _split_long_section, ingest_corpus
+from src.memory import ConversationMemory
 from src.retriever import PolicyRetriever, RetrievalResult, RetrievedChunk
 
 
@@ -381,3 +382,102 @@ def test_end_to_end_live_ask() -> None:
         ref_body = ref.json()
         assert ref_body["answerable"] is False
         assert ref_body["citations"] == []
+
+        # Multi-turn follow-up with session memory.
+        sid = "e2e-followup-session"
+        t1 = client.post(
+            "/ask",
+            json={
+                "question": "What is the per diem for an L5 employee on domestic travel?",
+                "session_id": sid,
+            },
+        )
+        assert t1.status_code == 200
+        assert "1,800" in t1.json()["answer"] or "1800" in t1.json()["answer"]
+
+        t2 = client.post(
+            "/ask",
+            json={"question": "What about international travel?", "session_id": sid},
+        )
+        assert t2.status_code == 200
+        t2_body = t2.json()
+        assert t2_body["answerable"] is True
+        assert "80" in t2_body["answer"]
+        assert any(c["doc_id"] == "TR-02" for c in t2_body["citations"])
+
+        sess = client.get(f"/sessions/{sid}")
+        assert sess.status_code == 200
+        assert len(sess.json()["turns"]) == 2
+
+        cleared = client.delete(f"/sessions/{sid}")
+        assert cleared.status_code == 200
+        assert cleared.json()["cleared"] is True
+
+
+def test_conversation_memory_bounds_and_ttl() -> None:
+    memory = ConversationMemory(max_turns=2, max_sessions=2, ttl_seconds=60.0)
+    memory.add_turn("s1", "q1", "a1", True, ["TR-01"])
+    memory.add_turn("s1", "q2", "a2", True, ["TR-02"])
+    memory.add_turn("s1", "q3", "a3", True, ["FN-01"])
+
+    turns = memory.get_history("s1")
+    assert [t.question for t in turns] == ["q2", "q3"]
+
+    memory.add_turn("s2", "q4", "a4", True, [])
+    memory.add_turn("s3", "q5", "a5", True, [])
+    # s1 was least-recently used, so max_sessions=2 evicts s1.
+    assert memory.get_history("s1") == []
+    assert memory.session_count() == 2
+    assert memory.clear_session("s2") is True
+    assert memory.clear_session("s2") is False
+
+
+def test_api_session_memory_rewrites_followup_and_stays_stateless_without_session_id() -> None:
+    seen_queries: list[str] = []
+
+    class _TrackingRetriever:
+        chunks = [{"chunk_id": "TR-02::chunk_001"}]
+
+        def retrieve(self, question: str) -> RetrievalResult:
+            seen_queries.append(question)
+            return RetrievalResult(
+                chunks=[_sample_chunk(doc_id="TR-02", section="2. Rates", page=None, rerank_score=0.95)],
+                top_score=0.95,
+                candidates_considered=15,
+            )
+
+    class _DualStubGenAIClient:
+        def __init__(self) -> None:
+            self.models = self
+
+        def generate_content(self, **kwargs: object) -> SimpleNamespace:
+            config = kwargs.get("config")
+            if getattr(config, "response_schema", None) is None:
+                return SimpleNamespace(text="What is the per diem for an L5 employee on international travel?")
+            resp = AskResponse(
+                answer="USD 80 per day for grades L5 and L6 [TR-02, 2. Rates].",
+                citations=[Citation(doc_id="TR-02", section="2. Rates", page=None, snippet="USD 80 per day")],
+                answerable=True,
+            )
+            return SimpleNamespace(parsed=resp, text=resp.model_dump_json())
+
+    with TestClient(app) as client:
+        app.state.retriever = _TrackingRetriever()
+        app.state.generator = PolicyGenerator(client=_DualStubGenAIClient(), score_threshold=0.015)
+        app.state.memory = ConversationMemory()
+
+        # Turn 1 with session_id saves history.
+        r1 = client.post("/ask", json={"question": "What is the domestic per diem for L5?", "session_id": "chat-1"})
+        assert r1.status_code == 200
+        # Turn 2 follow-up triggers rewrite_with_history before retrieval.
+        r2 = client.post("/ask", json={"question": "What about international?", "session_id": "chat-1"})
+        assert r2.status_code == 200
+        assert seen_queries[0] == "What is the domestic per diem for L5?"
+        assert seen_queries[1] == "What is the per diem for an L5 employee on international travel?"
+
+        # Stateless call (no session_id) must neither read nor write session memory.
+        r3 = client.post("/ask", json={"question": "What about international?"})
+        assert r3.status_code == 200
+        assert seen_queries[2] == "What about international?"
+        assert len(client.get("/sessions/chat-1").json()["turns"]) == 2
+

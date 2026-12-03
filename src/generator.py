@@ -11,13 +11,14 @@ from __future__ import annotations
 import os
 import re
 import time
-from typing import Optional
+from typing import Callable, Optional, Sequence, TypeVar
 
 from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel, Field
 
 from src.embed import get_genai_client
+from src.memory import ConversationTurn, format_history
 from src.retriever import DEFAULT_SCORE_THRESHOLD, RetrievalResult, RetrievedChunk, get_score_threshold
 
 DEFAULT_GEN_MODEL = "gemini-3.5-flash-lite"
@@ -131,6 +132,33 @@ def _post_process_response(
     )
 
 
+_T = TypeVar("_T")
+
+REWRITE_PROMPT = """Rewrite the user's latest follow-up question into a single standalone search query using the conversation history.
+Resolve pronouns, missing subjects, and grade/topic references from prior turns (for example, "What about international?" -> "What is the per diem for an L5 employee on international travel?").
+If the latest question is already self-contained or switches to a completely new topic, return it unchanged.
+Return ONLY the rewritten question text with no explanation or quotes."""
+
+
+def _run_with_api_retry(fn: Callable[[], _T], max_attempts: int = 4) -> _T:
+    """Execute a Gemini API call with retry backoff on 429/500/503 responses."""
+    last_exc: Exception | None = None
+    for attempt in range(max_attempts):
+        try:
+            return fn()
+        except errors.APIError as exc:
+            last_exc = exc
+            if exc.code in (429, 500, 503) and attempt + 1 < max_attempts:
+                match = _RETRY_IN_RE.search(str(exc))
+                delay = float(match.group(1)) + 2.0 if match else min(60.0, 4.0 * (2**attempt))
+                time.sleep(delay)
+                continue
+            raise
+
+    assert last_exc is not None
+    raise last_exc
+
+
 def _generate_with_retry(
     client: genai.Client,
     model: str,
@@ -145,30 +173,19 @@ def _generate_with_retry(
         response_schema=AskResponse,
     )
 
-    last_exc: Exception | None = None
-    for attempt in range(max_attempts):
-        try:
-            response = client.models.generate_content(
-                model=model,
-                contents=user_prompt,
-                config=config,
-            )
-            if response.parsed is not None and isinstance(response.parsed, AskResponse):
-                return response.parsed
-            if response.text:
-                return AskResponse.model_validate_json(response.text)
-            raise RuntimeError("Gemini returned an empty response payload.")
-        except errors.APIError as exc:
-            last_exc = exc
-            if exc.code in (429, 500, 503) and attempt + 1 < max_attempts:
-                match = _RETRY_IN_RE.search(str(exc))
-                delay = float(match.group(1)) + 2.0 if match else min(60.0, 4.0 * (2**attempt))
-                time.sleep(delay)
-                continue
-            raise
+    def _call() -> AskResponse:
+        response = client.models.generate_content(
+            model=model,
+            contents=user_prompt,
+            config=config,
+        )
+        if response.parsed is not None and isinstance(response.parsed, AskResponse):
+            return response.parsed
+        if response.text:
+            return AskResponse.model_validate_json(response.text)
+        raise RuntimeError("Gemini returned an empty response payload.")
 
-    assert last_exc is not None
-    raise last_exc
+    return _run_with_api_retry(_call, max_attempts=max_attempts)
 
 
 class PolicyGenerator:
@@ -193,7 +210,42 @@ class PolicyGenerator:
             self._client = get_genai_client()
         return self._client
 
-    def generate(self, question: str, retrieval: RetrievalResult) -> AskResponse:
+    def rewrite_with_history(
+        self,
+        question: str,
+        history: Sequence[ConversationTurn],
+    ) -> str:
+        """Rewrite a follow-up question into a standalone query when prior turns exist."""
+        if not history:
+            return question
+
+        history_block = format_history(history)
+        prompt = (
+            f"Conversation History:\n{history_block}\n\n"
+            f"Latest User Question: {question}"
+        )
+        config = types.GenerateContentConfig(
+            system_instruction=REWRITE_PROMPT,
+            temperature=0.0,
+        )
+
+        def _call() -> str:
+            response = self.client.models.generate_content(
+                model=self.model,
+                contents=prompt,
+                config=config,
+            )
+            return (response.text or "").strip()
+
+        rewritten = _run_with_api_retry(_call)
+        return rewritten or question
+
+    def generate(
+        self,
+        question: str,
+        retrieval: RetrievalResult,
+        history: Sequence[ConversationTurn] | None = None,
+    ) -> AskResponse:
         """Apply Layer 1 retrieval gate, then Layer 2 LLM grounded JSON generation."""
         # Layer 1: Pre-generation retrieval score gate.
         if not retrieval.chunks or retrieval.top_score < self.score_threshold:
@@ -204,7 +256,14 @@ class PolicyGenerator:
             )
 
         context_block = _format_context(retrieval.chunks)
+        history_section = ""
+        if history:
+            history_section = (
+                "Conversation History (for follow-up context only; answer strictly from "
+                f"the Retrieved Policy Excerpts below):\n{format_history(history)}\n\n"
+            )
         user_prompt = (
+            f"{history_section}"
             f"Question: {question}\n\n"
             f"Retrieved Policy Excerpts:\n{context_block}"
         )
