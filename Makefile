@@ -12,7 +12,7 @@ PORT ?= 8000
 
 help:
 	@echo "Available targets:"
-	@echo "  make setup   - Install Python dependencies from requirement.txt"
+	@echo "  make setup   - Install Python dependencies from requirements.txt"
 	@echo "  make ingest  - Parse corpus/, chunk documents, and build vector index"
 	@echo "  make run     - Start FastAPI server on port $(PORT)"
 	@echo "  make test    - Run pytest test suite"
@@ -21,7 +21,7 @@ help:
 
 setup:
 	$(PYTHON) -m pip install --upgrade pip
-	$(PYTHON) -m pip install -r requirement.txt
+	$(PYTHON) -m pip install -r requirements.txt
 
 ingest:
 	$(PYTHON) -m src.ingest
