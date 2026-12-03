@@ -1,0 +1,22 @@
+# Secrets
+.env
+*.key
+
+# Python environments & cache
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local vector stores & build artifacts
+chroma_db/
+qdrant_storage/
+faiss_index/
+data/processed/
+*.sqlite3
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/
