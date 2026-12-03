@@ -56,9 +56,9 @@ Mark `correct = false` if key numbers, conditions, or conclusions are missing, w
 
 def _get_genai_client() -> genai.Client:
     load_dotenv()
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    api_key = os.getenv("GEMINI_API_KEY2") or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if not api_key:
-        raise RuntimeError("Missing GEMINI_API_KEY or GOOGLE_API_KEY for LLM judge.")
+        raise RuntimeError("Missing GEMINI_API_KEY2, GEMINI_API_KEY, or GOOGLE_API_KEY for LLM judge.")
     return genai.Client(api_key=api_key)
 
 
