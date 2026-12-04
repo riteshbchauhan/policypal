@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from typing import AsyncIterator, Optional
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, field_validator
 
 from src.embed import DEFAULT_CHUNKS_PATH, DEFAULT_EMBEDDINGS_PATH
@@ -66,8 +67,15 @@ app = FastAPI(
     title="PolicyPal",
     description="Grounded company policy Q&A assistant for Brightline Systems.",
     version="1.0.0",
+    docs_url="/",
     lifespan=lifespan,
 )
+
+
+@app.get("/docs", include_in_schema=False)
+def docs_redirect() -> RedirectResponse:
+    """Keep /docs working alongside root Swagger UI at /."""
+    return RedirectResponse(url="/")
 
 
 def _get_memory(request: Request) -> ConversationMemory:

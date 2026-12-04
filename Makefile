@@ -1,4 +1,4 @@
-.PHONY: help setup ingest run test eval clean
+.PHONY: help setup ingest run ui test eval clean
 
 ifeq ($(OS),Windows_NT)
 	VENV_PY := .venv/Scripts/python.exe
@@ -15,6 +15,7 @@ help:
 	@echo "  make setup   - Install Python dependencies from requirements.txt"
 	@echo "  make ingest  - Parse corpus/, chunk documents, and build vector index"
 	@echo "  make run     - Start FastAPI server on port $(PORT)"
+	@echo "  make ui      - Start Streamlit chat UI (requires API running)"
 	@echo "  make test    - Run pytest test suite"
 	@echo "  make eval    - Run evaluation harness on $(QUESTIONS)"
 	@echo "  make clean   - Remove generated index and cache files"
@@ -27,7 +28,10 @@ ingest:
 	$(PYTHON) -m src.ingest
 
 run:
-	$(PYTHON) -m uvicorn src.api:app --host 0.0.0.0 --port $(PORT)
+	$(PYTHON) -m uvicorn src.api:app --host 127.0.0.1 --port $(PORT)
+
+ui:
+	$(PYTHON) -m streamlit run src/ui.py
 
 test:
 	$(PYTHON) -m pytest -v
