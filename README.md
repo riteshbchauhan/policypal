@@ -2,7 +2,7 @@
 
 PolicyPal is a grounded Retrieval-Augmented Generation (RAG) assistant that answers employee questions strictly from Brightline Systems' 25 HR, IT, Travel, and Finance policy documents (`corpus/`). It preserves Markdown tables, resolves superseded policy versions in favor of the latest active policy, returns inline and structured citations per [eval/FORMAT.md](eval/FORMAT.md), refuses out-of-scope questions via a two-layer refusal gate, and supports multi-turn follow-up memory, a Streamlit chat UI, and LangSmith tracing.
 
-> **Demo Video:** `[Add Loom / Google Drive demo link here before submission]`
+> **Demo Video:** `https://www.loom.com/share/773a9e44141a40dcbd6c71463503d5b0`
 
 ---
 
@@ -53,7 +53,8 @@ make run                                        # or: uvicorn src.api:app --host
 make ui                                         # or: streamlit run src/ui.py
 ```
 
-> **Note for Windows Python 3.15 without MSVC Build Tools:** If `langsmith` fails trying to compile `zstandard`, install `langsmith` with `--no-deps` after the wheel dependencies (`pip install --no-deps langsmith==0.16.7`); `langsmith` automatically falls back to uncompressed multipart ingestion.
+> **Note for Windows Python 3.15 without MSVC Build Tools:** 
+If `langsmith` fails trying to compile `zstandard`, install `langsmith` with `--no-deps` after the wheel dependencies (`pip install --no-deps langsmith==0.16.7`); `langsmith` automatically falls back to uncompressed multipart ingestion.
 > On startup, `src/api.py` also checks for `data/processed/chunks.json` and `data/processed/embeddings.npy` and builds them automatically if missing.
 
 ---
