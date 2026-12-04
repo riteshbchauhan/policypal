@@ -63,16 +63,6 @@ def _delete_chat(session_id: str, api_url: str) -> None:
         st.session_state.active_session_id = next(iter(reversed(list(st.session_state.chats))))
 
 
-def _check_backend_health(api_url: str) -> tuple[bool, dict[str, Any]]:
-    try:
-        resp = httpx.get(f"{api_url.rstrip('/')}/health", timeout=3.0)
-        if resp.status_code == 200:
-            return True, resp.json()
-        return False, {"detail": f"HTTP {resp.status_code}"}
-    except Exception as exc:
-        return False, {"detail": str(exc)}
-
-
 def _ask_backend(api_url: str, question: str, session_id: str) -> tuple[dict[str, Any], float]:
     t0 = time.perf_counter()
     resp = httpx.post(
@@ -133,7 +123,7 @@ def _handle_user_query(prompt: str) -> None:
 
                 st.markdown(answer)
                 _render_citations(citations, answerable)
-                st.caption(f"Answered in {latency_s:.2f}s · Session `{session_id}`")
+                st.caption(f"Answered in {latency_s:.2f}s")
 
                 chat["messages"].append(
                     {
@@ -205,21 +195,6 @@ def main() -> None:
                 st.session_state.active_session_id = sid
                 st.rerun()
 
-        st.divider()
-        st.subheader("Session & Backend")
-        st.text(f"Active ID: {active_id}")
-        st.session_state.api_url = st.text_input(
-            "API URL",
-            value=st.session_state.api_url,
-            help="FastAPI backend URL exposing /health, /ask, and /sessions.",
-        )
-        is_healthy, health_info = _check_backend_health(st.session_state.api_url)
-        if is_healthy:
-            chunks_loaded = health_info.get("chunks_loaded", "?")
-            st.success(f"Backend Ready ({chunks_loaded} chunks)")
-        else:
-            st.warning("Backend Offline — run `make run`")
-
     active_id = st.session_state.active_session_id
     active_chat = st.session_state.chats[active_id]
 
@@ -245,7 +220,7 @@ def main() -> None:
                 _render_citations(msg.get("citations", []), bool(msg.get("answerable", False)))
                 latency = msg.get("latency_s")
                 if latency is not None:
-                    st.caption(f"Answered in {latency:.2f}s · Session `{active_id}`")
+                    st.caption(f"Answered in {latency:.2f}s")
 
     if prompt := st.chat_input("Ask a question about Brightline policies..."):
         _handle_user_query(prompt)
