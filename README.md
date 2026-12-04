@@ -1,99 +1,185 @@
-# PolicyPal: AIML Intern Take-Home Assignment
+# PolicyPal — Brightline Systems Policy Q&A Assistant
 
-**Time allowed:** 48 hours from when you receive this folder. Plan for about 12 to 16 hours of real work.
-**AI use:** any LLM or AI coding tool is allowed, and expected.
+PolicyPal is a grounded Retrieval-Augmented Generation (RAG) assistant that answers employee questions strictly from Brightline Systems' 25 HR, IT, Travel, and Finance policy documents (`corpus/`). It preserves Markdown tables, resolves superseded policy versions in favor of the latest active policy, returns inline and structured citations per [eval/FORMAT.md](eval/FORMAT.md), refuses out-of-scope questions via a two-layer refusal gate, and supports multi-turn follow-up memory, a Streamlit chat UI, and LangSmith tracing.
+
+> **Demo Video:** `[Add Loom / Google Drive demo link here before submission]`
 
 ---
 
-## 1. What we are testing
+## Key Capabilities
 
-You have 48 hours to design and build a working document question-answering assistant, using any LLM or AI coding tool you like. We expect you to use AI heavily. We are not testing whether you can write every line by hand.
+- **Multi-Format Ingestion ([src/ingest.py](src/ingest.py))**: Parses PDF (`pdfplumber`), DOCX (`python-docx`), and Markdown files into 152 metadata-rich chunks (`doc_id`, `title`, `section`, `page`, `version`, `date`), extracting PDF tables cleanly as Markdown (`| col | col |`) without duplicating cell text.
+- **Batch Embeddings ([src/embed.py](src/embed.py))**: Embeds chunks with `gemini-embedding-001` (`RETRIEVAL_DOCUMENT` / `RETRIEVAL_QUERY`) with rate-limit `retryDelay` handling and stores L2-normalized `float32` vectors in `data/processed/embeddings.npy`.
+- **Hybrid Retrieval & Reranking ([src/retriever.py](src/retriever.py))**: Combines dense cosine similarity and `rank_bm25` (`BM25Okapi`) via Reciprocal Rank Fusion (RRF, top 15), filters superseded policy versions (e.g., `HR-01` v2.0 superseded by `HR-02` v3.0), demotes summary FAQs (`GEN-01`) behind official policies, and reranks with `cross-encoder/ms-marco-MiniLM-L-6-v2` (Sigmoid) to select the top 6 chunks.
+- **Grounded Generation & Guardrails ([src/generator.py](src/generator.py))**: Uses `gemini-3.5-flash-lite` with Pydantic `response_schema=AskResponse`, a Layer 1 retrieval score cutoff (`RETRIEVAL_SCORE_THRESHOLD=0.015`), a Layer 2 XML-isolated anti-hallucination/prompt-injection system prompt, and post-generation guards enforcing `citations = []` on refusals.
+- **FastAPI Service & Session Memory ([src/api.py](src/api.py), [src/memory.py](src/memory.py))**: Exposes `GET /health`, `POST /ask`, Swagger UI at `GET /`, and optional `session_id`-scoped follow-up query rewriting (`GET /sessions/{session_id}`, `DELETE /sessions/{session_id}`).
+- **Streamlit Chat UI ([src/ui.py](src/ui.py))**: Clean chat interface with expandable citation cards, multi-conversation sidebar, `＋ New Chat`, and per-chat `🗑` delete icon with confirmation dialog.
+- **LangSmith Tracing**: Instruments the API pipeline, query rewriting, embedding, hybrid retrieval, and Gemini calls via `@traceable` and `wrap_gemini` when `LANGSMITH_TRACING_V2=true`.
 
-We are testing two things:
+---
 
-1. **Working with an LLM.** Can you break a problem down, steer the model, catch its mistakes, and end up with something that actually works?
-2. **Engineering judgement.** Can you choose and defend an architecture, measure whether it works, and explain every part of what you submit?
+## Setup & Run (5 Commands)
 
-A small, well-measured system you fully understand scores higher than a large one you cannot explain.
+Create a `.env` file in the repository root with your keys (never commit `.env`):
 
-## 2. The problem
+```env
+GEMINI_API_KEY=your_gemini_api_key
+# Optional: separate key for LLM-as-a-Judge during evaluation
+GEMINI_API_KEY2=
+# Optional: LangSmith observability
+LANGSMITH_TRACING_V2=true
+LANGSMITH_ENDPOINT=https://api.smith.langchain.com
+LANGSMITH_API_KEY=your_langsmith_key
+LANGSMITH_AGENT_ID=your_agent_id
+LANGSMITH_AGENT_ENVIRONMENT=local
+```
 
-Brightline Systems, a fictional 300-person company, keeps its HR, IT, travel and finance policies in 25 documents. Employees keep asking the same questions in Slack, for example "Can I expense a hotel upgrade?" or "How many WFH days do I get in my notice period?"
+Then run from the repository root:
 
-Build **PolicyPal**: a service that answers employee questions from these documents only, cites the passage each answer relies on, and says so when the documents do not hold the answer.
+```bash
+# 1. Create and activate a virtual environment
+python -m venv .venv && .venv\Scripts\activate   # Linux/macOS: source .venv/bin/activate
 
-## 3. What's in this folder
+# 2. Install dependencies
+make setup                                      # or: pip install -r requirements.txt
+
+# 3. Parse corpus/, chunk documents, and build embeddings
+make ingest                                     # or: python -m src.ingest
+
+# 4. Start the FastAPI backend (Swagger UI at http://127.0.0.1:8000/)
+make run                                        # or: uvicorn src.api:app --host 0.0.0.0 --port 8000
+
+# 5. (Optional) Launch the Streamlit chat UI in a second terminal
+make ui                                         # or: streamlit run src/ui.py
+```
+
+> **Note for Windows Python 3.15 without MSVC Build Tools:** If `langsmith` fails trying to compile `zstandard`, install `langsmith` with `--no-deps` after the wheel dependencies (`pip install --no-deps langsmith==0.16.7`); `langsmith` automatically falls back to uncompressed multipart ingestion.
+> On startup, `src/api.py` also checks for `data/processed/chunks.json` and `data/processed/embeddings.npy` and builds them automatically if missing.
+
+---
+
+## API Endpoints
+
+- `GET /` — Swagger UI (interactive API docs; `/docs` redirects here).
+- `GET /health` — Returns HTTP `200` (`{"status": "ok", "chunks_loaded": 152}`) once the index, Cross-Encoder, and generator are ready (`503` while initializing).
+- `POST /ask` — Accepts `{"question": "..."}` (and optional `"session_id": "..."` for multi-turn memory) and returns:
+  ```json
+  {
+    "answer": "No, hotel room upgrades are never reimbursed [FN-01, 7. Not reimbursable]...",
+    "citations": [
+      {
+        "doc_id": "TR-01",
+        "section": "5. Hotels",
+        "page": 1,
+        "snippet": "Room upgrades, suites, and other premium room categories are not reimbursable."
+      }
+    ],
+    "answerable": true
+  }
+  ```
+- `GET /sessions/{session_id}` / `DELETE /sessions/{session_id}` — Inspect or clear stored turns for a chat session.
+
+---
+
+## Running Tests & Evaluation
+
+### Unit, Contract & End-to-End Tests
+
+```bash
+make test    # or: python -m pytest -v
+```
+
+Runs [tests/test_app.py](tests/test_app.py) (`12 passed`): ingestion of all 25 documents, `HR-01` → `HR-02` supersession, intact Markdown table extraction, retriever version filtering, Layer 1 & Layer 2 refusal guards, session memory bounds/rewriting, `GET /health` + `POST /ask` contracts, and a live end-to-end check.
+
+### Evaluation Harness
+
+Run against an already-running server on `http://127.0.0.1:8000`:
+
+```bash
+make eval
+```
+
+Or auto-launch the server and evaluate any JSONL file matching [eval/FORMAT.md](eval/FORMAT.md):
+
+```bash
+python -m eval.run_eval --questions eval/questions_public.jsonl --output data/processed/eval_v2.json --start-server
+```
+
+---
+
+## Evaluation Results (`eval/questions_public.jsonl`, 30 Questions)
+
+Measured using [eval/run_eval.py](eval/run_eval.py) (`gemini-3.5-flash-lite` as both generator and LLM-as-a-Judge):
+
+| Metric | `v1` Baseline (`eval_v1.json`) | `v2` Tuned (`eval_v2.json`) | Delta |
+| --- | --- | --- | --- |
+| Retrieval hit rate @6 (all `source_docs`) | `1.0000` (`25/25`) | `1.0000` (`25/25`) | `0.0000` |
+| Answer correctness | `0.8000` (`24/30`) | **`0.9000` (`27/30`)** | **`+0.1000`** |
+| Citation accuracy (overall) | `0.9000` (`27/30`) | **`0.9333` (`28/30`)** | **`+0.0333`** |
+| Citation accuracy (answerable) | `0.8800` (`22/25`) | **`0.9200` (`23/25`)** | **`+0.0400`** |
+| Refusal precision | `0.7143` (`TP=5, FP=2`) | **`0.8333` (`TP=5, FP=1`)** | **`+0.1190`** |
+| Refusal recall | `1.0000` (`TP=5, FN=0`) | `1.0000` (`TP=5, FN=0`) | `0.0000` |
+| Avg latency per question | `4.169 s` | `4.787 s` | `+0.618 s` |
+| Estimated cost per 30-question run | `$0.003934` | `$0.004485` | `+$0.000551` |
+
+### Breakdown by Question Type (`v2`)
+
+| Type | Count | `v1` Correct | `v2` Correct | `v2` Accuracy | `v2` Citation Accuracy |
+| --- | --- | --- | --- | --- | --- |
+| `single` | 16 | 10 | **13** | `0.8125` | `0.9375` |
+| `cross_doc` | 4 | 4 | **4** | `1.0000` | `0.7500` |
+| `table` | 3 | 3 | **3** | `1.0000` | `1.0000` |
+| `conflict` | 2 | 2 | **2** | `1.0000` | `1.0000` |
+| `unanswerable` | 5 | 5 | **5** | `1.0000` | `1.0000` |
+
+> Note: `v2` metrics above were recorded prior to adding session memory, LangSmith tracing, and the hardened XML prompt template. See [EVAL_REPORT.md](EVAL_REPORT.md) for iteration details and failure-case analysis.
+
+---
+
+## Project Structure
 
 ```
-PolicyPal_TakeHome/
-├── README.md                    <- this brief
-├── SUBMISSION_CHECKLIST.md      <- tick this off before you submit
-├── .env.example                 <- template for your API keys (never commit a real .env)
-├── corpus/                      <- 25 policy documents: 10 PDF, 7 DOCX, 8 Markdown
+PolicyPal/
+├── Makefile                   <- setup, ingest, run, ui, test, eval, clean targets
+├── requirements.txt           <- pinned Python dependencies
+├── ARCHITECTURE.md            <- component diagram, design trade-offs, scaling plan
+├── EVAL_REPORT.md             <- v1 -> v2 metrics & failure analysis
+├── AI_USAGE.md                <- AI workflow, prompts, and corrections log
+├── SUBMISSION_CHECKLIST.md
+├── corpus/                    <- 25 policy files (10 PDF, 7 DOCX, 8 MD)
+├── data/processed/            <- generated chunks.json, embeddings.npy, eval reports (gitignored)
 ├── eval/
-│   ├── questions_public.jsonl   <- 30 questions with reference answers
-│   └── FORMAT.md                <- question file format and the required API contract
-└── templates/                   <- starting skeletons for the documents you must submit
-    ├── ARCHITECTURE.md
-    ├── AI_USAGE.md
-    └── EVAL_REPORT.md
+│   ├── __init__.py
+│   ├── FORMAT.md              <- JSONL & API contract specification
+│   ├── questions_public.jsonl <- 30 public evaluation questions
+│   └── run_eval.py            <- automated evaluation runner
+├── src/
+│   ├── __init__.py
+│   ├── ingest.py              <- PDF/DOCX/MD parser, table extraction, version resolution, chunker
+│   ├── embed.py               <- Gemini batch embeddings + query embedder + wrap_gemini
+│   ├── retriever.py           <- Dense + BM25 RRF + CrossEncoder reranker + conflict filter
+│   ├── generator.py           <- Two-layer refusal, grounded JSON generation, prompt guardrails
+│   ├── memory.py              <- Thread-safe bounded/TTL conversation memory
+│   ├── api.py                 <- FastAPI service (/health, /ask, /sessions, Swagger UI at /)
+│   └── ui.py                  <- Streamlit chat UI with citations and delete confirmation dialog
+└── tests/
+    └── test_app.py            <- 12 unit, contract, memory, and live E2E tests
 ```
 
-The documents are realistic, not clean. Some overlap or summarise each other, some are older than others, a few contain tables, and some questions cannot be answered from them. Working out how to handle this is the main part of the assignment.
+---
 
-We will also run a **hidden set of 40 more questions**, in the same format, against your system.
+## Assumptions Made
 
-## 4. Requirements
+1. **Document authority & versioning**: Every policy file follows `Document ID: <ID> | Version <X.Y> | Effective: <date>` (or `Last updated` for `GEN-01`). When two documents share a normalized policy title or one explicitly states `supersedes ... (document <ID>)`, the newer version/date is treated as active and older versions are filtered at retrieval time. Summary/FAQ documents (`is_summary=True`) are demoted below official policies.
+2. **Stateless evaluation default**: `POST /ask` remains strictly stateless when `session_id` is omitted so independent evaluation questions never leak context across calls; multi-turn memory activates only when `session_id` is supplied.
+3. **API key naming**: Supports `GEMINI_API_KEY` for ingestion/generation, and optional `GEMINI_API_KEY2` in `eval/run_eval.py` to separate evaluation judge quota from `/ask` quota on free tier.
+4. **Local file storage**: At 25 documents (152 chunks, `1.78 MB` embeddings matrix), an in-memory `numpy` + `BM25Okapi` index persisted to `data/processed/` avoids external vector DB infrastructure while keeping retrieval latency sub-second.
 
-The core requirements decide whether you pass. Do stretch goals only after the core works and has been measured.
+---
 
-### Core (required)
+## Known Limitations
 
-1. **Ingestion pipeline.** Parse all three file types, chunk them, embed them and store them in a vector store. The chunking strategy is your choice, and you must justify it.
-2. **Retrieval.** Return the most relevant chunks for a question. When documents disagree, your system must give the currently valid answer.
-3. **Grounded generation.** Answer only from retrieved text. Give inline citations (document ID plus section or page). Refuse clearly when the answer is not in the corpus.
-4. **API.** `POST /ask` as specified in `eval/FORMAT.md`. One command runs it: `docker compose up` or `make run`.
-5. **Evaluation harness.** One script runs any questions file through the system and reports at least: retrieval hit rate at k, answer correctness, citation accuracy and refusal precision/recall. Use an LLM judge, a heuristic or both, and explain why.
-6. **Tests.** Unit tests for chunking and the API contract, and at least one end-to-end test.
-
-### Stretch (optional, pick at most two)
-
-- Hybrid search (BM25 + vectors) or a reranker, with before/after numbers.
-- Structured table extraction, with numbers on the table questions.
-- A minimal chat UI (Streamlit, Gradio or similar) that shows the cited sources.
-- Cost and latency per question, plus one change that reduces either.
-- Conversation memory for follow-up questions.
-
-Any LLM, embedding model or vector database is allowed, hosted or local. Free options work fine, for example a local model through Ollama or a provider's free tier. If you use a paid API, state the cost of one full eval run.
-
-## 5. Deliverables
-
-Submit **one Git repository link** (public, or shared with us) within 48 hours. Keep your full commit history and do not squash it. We read the history.
-
-| File / item | What it must contain |
-| --- | --- |
-| `README.md` | Setup in 5 commands or fewer, how to run the eval, the results table, known limitations, assumptions you made |
-| `ARCHITECTURE.md` | A diagram of the components, each key decision with one rejected alternative and the reason (chunking, embeddings, store, prompt, refusal logic, handling of conflicting documents), and what you would change for 10,000 documents |
-| `AI_USAGE.md` | Which tools and models you used and for what. Your 5 to 10 most important prompts, verbatim. At least 3 cases where the AI was wrong or suboptimal: how you noticed and what you did. One part you deliberately wrote or rewrote yourself, and why |
-| `EVAL_REPORT.md` | Metrics on the public set, at least one iteration with before/after numbers, and an analysis of 5 failure cases |
-| `ai_logs/` (optional, valued) | Exported chat logs or agent session logs |
-| Demo video | 5 minutes or less (Loom, Google Drive or similar): one answerable, one cross-document and one unanswerable question, then the eval running. Put the link in your README |
-
-Skeletons for the three Markdown documents are in `templates/`. Copy them into your repository and fill them in.
-
-Write `AI_USAGE.md` honestly. We do not deduct marks for heavy AI use. We do deduct them when the log does not match the code or the commit history.
-
-## 6. Rules
-
-- **Allowed:** any LLM, coding assistant, agent, library, framework or documentation.
-- **Not allowed:** help from another person, or copying a complete end-to-end RAG template repository. Libraries such as LangChain or LlamaIndex are fine, but you must be able to explain what they do underneath.
-- **Do not hardcode** answers or tune prompts to individual public questions. The hidden set will show it.
-- **Never commit API keys.** Use `.env.example`.
-- **Questions:** email us in the first 24 hours. If something is ambiguous, make an assumption and record it in your README. That counts in your favour.
-- **Follow-up:** a 60-minute call where you walk through the code live and make a small change to it. You may use AI during that call, with your screen shared.
-
-## 7. How we assess
-
-Roughly in this order of weight: architecture and design decisions, effective use of the LLM, rigour of your evaluation, how your system does on the hidden set, code quality and tests, and how well you can explain and change your own code in the follow-up call.
-
-Good luck. We are looking forward to seeing how you think.
+- **Free-tier rate limits**: `gemini-embedding-001` free tier enforces 100 embed requests/minute (so initial `make ingest` across 152 chunks sleeps briefly between batches), and `gemini-3.5-flash-lite` can throttle under rapid burst evaluation without `GEMINI_API_KEY2`.
+- **Top-k chunk completeness on multi-section single docs**: Questions whose reference answer combines rules from two non-adjacent sections of the same policy (e.g., `P12` password length + MFA in `IT-02`, or `P02` upgrade prohibition + L5 overage exception in `TR-01`) can still miss secondary details if the generator answers narrowly or if one section dominates retrieval.
+- **In-memory session store**: `ConversationMemory` stores chat history in process memory (`max_turns=6`, `max_sessions=500`, `ttl=3600s`), so restarting the FastAPI server clears active chat sessions (while the Streamlit UI keeps messages open in browser `st.session_state`).
+- **Windows GNU `make`**: `make` is not bundled by default on Windows; run the underlying `python -m ...` / `uvicorn` / `streamlit` commands shown above if `make` is unavailable.
