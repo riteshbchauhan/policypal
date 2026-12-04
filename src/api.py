@@ -5,9 +5,13 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Optional
 
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import RedirectResponse
+from langsmith import traceable
 from pydantic import BaseModel, Field, field_validator
+
+load_dotenv()
 
 from src.embed import DEFAULT_CHUNKS_PATH, DEFAULT_EMBEDDINGS_PATH
 from src.generator import AskResponse, PolicyGenerator
@@ -100,6 +104,40 @@ def health(request: Request) -> dict[str, object]:
     }
 
 
+@traceable(
+    name="PolicyPal Ask",
+    run_type="chain",
+    process_inputs=lambda inputs: {
+        "question": inputs.get("question"),
+        "session_id": inputs.get("session_id"),
+    },
+)
+def _run_ask_pipeline(
+    question: str,
+    session_id: Optional[str],
+    retriever: PolicyRetriever,
+    generator: PolicyGenerator,
+    memory: Optional[ConversationMemory],
+) -> AskResponse:
+    """Execute the traced PolicyPal RAG pipeline for stateless or session-scoped queries."""
+    if session_id is None or memory is None:
+        retrieval = retriever.retrieve(question)
+        return generator.generate(question, retrieval)
+
+    history = memory.get_history(session_id)
+    search_query = generator.rewrite_with_history(question, history)
+    retrieval = retriever.retrieve(search_query)
+    response = generator.generate(search_query, retrieval, history=history)
+    memory.add_turn(
+        session_id,
+        question,
+        response.answer,
+        response.answerable,
+        [c.doc_id for c in response.citations],
+    )
+    return response
+
+
 @app.post("/ask", response_model=AskResponse)
 def ask(payload: AskRequest, request: Request) -> AskResponse:
     """Answer an employee policy question strictly from retrieved documents."""
@@ -108,23 +146,20 @@ def ask(payload: AskRequest, request: Request) -> AskResponse:
     if retriever is None or generator is None:
         raise HTTPException(status_code=503, detail="Service is not ready.")
 
-    if payload.session_id is None:
-        retrieval = retriever.retrieve(payload.question)
-        return generator.generate(payload.question, retrieval)
-
-    memory = _get_memory(request)
-    history = memory.get_history(payload.session_id)
-    search_query = generator.rewrite_with_history(payload.question, history)
-    retrieval = retriever.retrieve(search_query)
-    response = generator.generate(search_query, retrieval, history=history)
-    memory.add_turn(
-        payload.session_id,
-        payload.question,
-        response.answer,
-        response.answerable,
-        [c.doc_id for c in response.citations],
+    memory = _get_memory(request) if payload.session_id is not None else None
+    extra = (
+        {"metadata": {"session_id": payload.session_id, "thread_id": payload.session_id}}
+        if payload.session_id
+        else None
     )
-    return response
+    return _run_ask_pipeline(
+        question=payload.question,
+        session_id=payload.session_id,
+        retriever=retriever,
+        generator=generator,
+        memory=memory,
+        langsmith_extra=extra,
+    )
 
 
 @app.get("/sessions/{session_id}")

@@ -17,6 +17,7 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 import torch
+from langsmith import traceable
 from rank_bm25 import BM25Okapi
 from sentence_transformers import CrossEncoder
 
@@ -164,6 +165,25 @@ class PolicyRetriever:
         newest_doc_id = self.newest_by_title.get(norm_title)
         return bool(newest_doc_id and newest_doc_id != chunk.get("doc_id"))
 
+    @traceable(
+        name="Hybrid RRF + CrossEncoder Retrieval",
+        run_type="retriever",
+        process_inputs=lambda inputs: {"query": inputs.get("query")},
+        process_outputs=lambda res: [
+            {
+                "page_content": c.text,
+                "metadata": {
+                    "doc_id": c.doc_id,
+                    "section": c.section,
+                    "page": c.page,
+                    "version": c.version,
+                    "rerank_score": round(c.rerank_score, 4),
+                    "rrf_score": round(c.rrf_score, 6),
+                },
+            }
+            for c in res.chunks
+        ],
+    )
     def retrieve(
         self,
         query: str,

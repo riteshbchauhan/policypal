@@ -284,7 +284,8 @@ def test_post_process_enforces_empty_citations_on_refusal_and_filters_hallucinat
 # ---------------------------------------------------------------------------
 
 
-def test_api_health_and_ask_contract() -> None:
+def test_api_health_and_ask_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LANGSMITH_TRACING_V2", "false")
     class _StubRetriever:
         chunks = [{"chunk_id": "TR-01::chunk_001"}]
 
@@ -432,7 +433,10 @@ def test_conversation_memory_bounds_and_ttl() -> None:
     assert memory.clear_session("s2") is False
 
 
-def test_api_session_memory_rewrites_followup_and_stays_stateless_without_session_id() -> None:
+def test_api_session_memory_rewrites_followup_and_stays_stateless_without_session_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LANGSMITH_TRACING_V2", "false")
     seen_queries: list[str] = []
 
     class _TrackingRetriever:

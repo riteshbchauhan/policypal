@@ -19,6 +19,8 @@ import numpy as np
 from dotenv import load_dotenv
 from google import genai
 from google.genai import errors, types
+from langsmith import traceable
+from langsmith.wrappers import wrap_gemini
 
 DEFAULT_CHUNKS_PATH = Path("data/processed/chunks.json")
 DEFAULT_EMBEDDINGS_PATH = Path("data/processed/embeddings.npy")
@@ -35,7 +37,14 @@ def get_genai_client(api_key: str | None = None) -> genai.Client:
         raise RuntimeError(
             "Missing API key: set GEMINI_API_KEY or GOOGLE_API_KEY in .env or environment."
         )
-    return genai.Client(api_key=resolved_key)
+    client = genai.Client(api_key=resolved_key)
+    tracing_on = (
+        os.getenv("LANGSMITH_TRACING_V2", "").lower() == "true"
+        or os.getenv("LANGSMITH_TRACING", "").lower() == "true"
+    )
+    if tracing_on:
+        return wrap_gemini(client, chat_name="Gemini")
+    return client
 
 
 def _l2_normalize(vectors: np.ndarray) -> np.ndarray:
@@ -134,6 +143,11 @@ def embed_texts(
     return _l2_normalize(np.array(all_vectors, dtype=np.float32))
 
 
+@traceable(
+    name="Embed Query",
+    run_type="embedding",
+    process_outputs=lambda vec: {"dim": int(len(vec))},
+)
 def embed_query(
     query: str,
     *,

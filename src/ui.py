@@ -63,6 +63,20 @@ def _delete_chat(session_id: str, api_url: str) -> None:
         st.session_state.active_session_id = next(iter(reversed(list(st.session_state.chats))))
 
 
+@st.dialog("Delete conversation?", icon="🗑️")
+def _confirm_delete_dialog(session_id: str, title: str) -> None:
+    st.write(f"Are you sure you want to delete **{title}**?")
+    st.caption("This will clear the chat history and backend session memory.")
+    col_cancel, col_confirm = st.columns(2)
+    with col_cancel:
+        if st.button("Cancel", key="confirm_delete_cancel", use_container_width=True):
+            st.rerun()
+    with col_confirm:
+        if st.button("Delete", key="confirm_delete_ok", type="primary", use_container_width=True):
+            _delete_chat(session_id, st.session_state.api_url)
+            st.rerun()
+
+
 def _ask_backend(api_url: str, question: str, session_id: str) -> tuple[dict[str, Any], float]:
     t0 = time.perf_counter()
     resp = httpx.post(
@@ -169,15 +183,9 @@ def main() -> None:
         st.title("📘 PolicyPal")
         st.caption("Brightline Systems Policy Assistant")
 
-        col_new, col_del = st.columns(2)
-        with col_new:
-            if st.button("＋ New Chat", use_container_width=True, type="primary"):
-                _create_new_chat()
-                st.rerun()
-        with col_del:
-            if st.button("🗑 Delete Chat", use_container_width=True):
-                _delete_chat(st.session_state.active_session_id, st.session_state.api_url)
-                st.rerun()
+        if st.button("＋ New Chat", use_container_width=True, type="primary"):
+            _create_new_chat()
+            st.rerun()
 
         st.divider()
         st.subheader("Conversations")
@@ -186,14 +194,24 @@ def main() -> None:
             chat_info = st.session_state.chats[sid]
             label = chat_info["title"]
             is_active = sid == active_id
-            if st.button(
-                f"{'▸ ' if is_active else ''}{label}",
-                key=f"select_{sid}",
-                use_container_width=True,
-                type="secondary" if not is_active else "primary",
-            ):
-                st.session_state.active_session_id = sid
-                st.rerun()
+            col_chat, col_del = st.columns([0.80, 0.20], gap="small", vertical_alignment="center")
+            with col_chat:
+                if st.button(
+                    f"{'▸ ' if is_active else ''}{label}",
+                    key=f"select_{sid}",
+                    use_container_width=True,
+                    type="secondary" if not is_active else "primary",
+                ):
+                    st.session_state.active_session_id = sid
+                    st.rerun()
+            with col_del:
+                if st.button(
+                    "🗑",
+                    key=f"del_{sid}",
+                    help=f"Delete '{label}'",
+                    use_container_width=True,
+                ):
+                    _confirm_delete_dialog(sid, label)
 
     active_id = st.session_state.active_session_id
     active_chat = st.session_state.chats[active_id]
