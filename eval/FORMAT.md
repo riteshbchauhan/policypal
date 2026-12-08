@@ -12,14 +12,14 @@ One JSON object per line:
 | --- | --- |
 | `id` | Question ID |
 | `question` | The employee's question |
-| `reference_answer` | A correct answer. Your wording can differ; the facts must match |
+| `reference_answer` | Ground-truth reference answer; wording may differ as long as facts match |
 | `source_docs` | Document IDs (the prefix of each corpus file name, e.g. `TR-01`) that contain the answer. Empty when the question is unanswerable |
 | `answerable` | `false` when the corpus does not contain the answer |
-| `type` | `single`, `cross_doc`, `table`, `conflict` or `unanswerable`. A hint for your analysis only; the hidden set uses the same types, and your system receives only `question` |
+| `type` | Question category (`single`, `cross_doc`, `table`, `conflict`, or `unanswerable`) for breakdown analysis; `/ask` receives only `question` |
 
-## Required API
+## API Contract
 
-Your service must expose:
+The service exposes:
 
 ```
 POST /ask
@@ -43,5 +43,5 @@ Response (HTTP 200):
 - `citations[].doc_id` is required and must use the document ID (e.g. `TR-01`). `section`, `page` and `snippet` are optional but valued; use `null` when not applicable.
 - For unanswerable questions return `"answerable": false`, an answer that says the policies do not cover it, and an empty `citations` list.
 - Also expose `GET /health` returning HTTP 200 when the service is ready.
-- Our hidden-set runner calls `http://localhost:8000/ask` by default. Tell us in your README if your port differs.
-- Keep the response time under 30 seconds per question.
+- The service listens on `http://localhost:8000` by default (`POST /ask`, `GET /health`).
+- Target response time is under 30 seconds per question.

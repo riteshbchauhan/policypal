@@ -15,7 +15,7 @@
 
 ## How I worked with AI
 
-I broke the assignment into sequential phases—setup, ingestion, embeddings, hybrid retrieval + generation, FastAPI serving, `v1` baseline evaluation, `v2` error-driven optimization, pytest suite, session memory, Streamlit UI, LangSmith tracing, and documentation—and saved the full prompt trail in [ai_logs/](ai_logs/). Before writing code in each phase, I had the agent inspect the real workspace state (for example, checking all 25 PDF/DOCX/MD files in `corpus/` and checking `eval_v1.json` failure modes) rather than guessing schemas. I verified every generated module with live commands, `TestClient`, `AppTest`, or `pytest`, kept secrets and environment config (`.env`) under my own control, and committed each phase cleanly to preserve full Git history.
+I built the project in sequential phases—setup, ingestion, embeddings, hybrid retrieval + generation, FastAPI serving, `v1` baseline evaluation, `v2`–`v4` error-driven optimization, pytest suite, session memory, Streamlit UI, LangSmith tracing, and documentation—and saved the full prompt trail in [ai_logs/](ai_logs/). Before writing code in each phase, I had the agent inspect the real workspace state (for example, checking all 25 PDF/DOCX/MD files in `corpus/` and checking `eval_v1.json` failure modes) rather than guessing schemas. I verified every generated module with live commands, `TestClient`, `AppTest`, or `pytest`, kept secrets and environment config (`.env`) under my own control, and committed each phase cleanly to preserve full Git history.
 
 ---
 

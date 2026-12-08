@@ -2,8 +2,6 @@
 
 PolicyPal is a grounded Retrieval-Augmented Generation (RAG) assistant that answers employee questions strictly from Brightline Systems' 25 HR, IT, Travel, and Finance policy documents (`corpus/`). It preserves Markdown tables, resolves superseded policy versions in favor of the latest active policy, returns inline and structured citations per [eval/FORMAT.md](eval/FORMAT.md), refuses out-of-scope questions via a two-layer refusal gate, and supports multi-turn follow-up memory, a Streamlit chat UI, and LangSmith tracing.
 
-> **Demo Video:** `https://www.loom.com/share/773a9e44141a40dcbd6c71463503d5b0`
-
 ---
 
 ## Key Capabilities
@@ -62,7 +60,7 @@ If `langsmith` fails trying to compile `zstandard`, install `langsmith` with `--
 ## API Endpoints
 
 - `GET /` — Swagger UI (interactive API docs; `/docs` redirects here).
-- `GET /health` — Returns HTTP `200` (`{"status": "ok", "chunks_loaded": 152}`) once the index, Cross-Encoder, and generator are ready (`503` while initializing).
+- `GET /health` — Returns HTTP `200` (`{"status": "ok", "chunks_loaded": 75}`) once the index, Cross-Encoder, and generator are ready (`503` while initializing).
 - `POST /ask` — Accepts `{"question": "..."}` (and optional `"session_id": "..."` for multi-turn memory) and returns:
   ```json
   {
@@ -90,7 +88,7 @@ If `langsmith` fails trying to compile `zstandard`, install `langsmith` with `--
 make test    # or: python -m pytest -v
 ```
 
-Runs [tests/test_app.py](tests/test_app.py) (`12 passed`): ingestion of all 25 documents, `HR-01` → `HR-02` supersession, intact Markdown table extraction, retriever version filtering, Layer 1 & Layer 2 refusal guards, session memory bounds/rewriting, `GET /health` + `POST /ask` contracts, and a live end-to-end check.
+Runs [tests/test_app.py](tests/test_app.py) (`13 passed`): ingestion of all 25 documents, `HR-01` → `HR-02` supersession, intact Markdown table extraction, coupled-section merging, retriever version filtering, Layer 1 & Layer 2 refusal guards, session memory bounds/rewriting, `GET /health` + `POST /ask` contracts, and a live end-to-end check.
 
 ### Evaluation Harness
 
@@ -103,7 +101,7 @@ make eval
 Or auto-launch the server and evaluate any JSONL file matching [eval/FORMAT.md](eval/FORMAT.md):
 
 ```bash
-python -m eval.run_eval --questions eval/questions_public.jsonl --output data/processed/eval_v2.json --start-server
+python -m eval.run_eval --questions eval/questions_public.jsonl --output data/processed/eval_v4.json --start-server
 ```
 
 ---
@@ -144,9 +142,8 @@ PolicyPal/
 ├── Makefile                   <- setup, ingest, run, ui, test, eval, clean targets
 ├── requirements.txt           <- pinned Python dependencies
 ├── ARCHITECTURE.md            <- component diagram, design trade-offs, scaling plan
-├── EVAL_REPORT.md             <- v1 -> v2 metrics & failure analysis
-├── AI_USAGE.md                <- AI workflow, prompts, and corrections log
-├── SUBMISSION_CHECKLIST.md
+├── EVAL_REPORT.md             <- v1 -> v4 metrics & failure analysis
+├── AI_USAGE.md                <- AI-assisted development workflow & engineering log
 ├── corpus/                    <- 25 policy files (10 PDF, 7 DOCX, 8 MD)
 ├── data/processed/            <- generated chunks.json, embeddings.npy, eval reports (gitignored)
 ├── eval/
@@ -164,7 +161,7 @@ PolicyPal/
 │   ├── api.py                 <- FastAPI service (/health, /ask, /sessions, Swagger UI at /)
 │   └── ui.py                  <- Streamlit chat UI with citations and delete confirmation dialog
 └── tests/
-    └── test_app.py            <- 12 unit, contract, memory, and live E2E tests
+    └── test_app.py            <- 13 unit, contract, memory, and live E2E tests
 ```
 
 ---
@@ -174,13 +171,13 @@ PolicyPal/
 1. **Document authority & versioning**: Every policy file follows `Document ID: <ID> | Version <X.Y> | Effective: <date>` (or `Last updated` for `GEN-01`). When two documents share a normalized policy title or one explicitly states `supersedes ... (document <ID>)`, the newer version/date is treated as active and older versions are filtered at retrieval time. Summary/FAQ documents (`is_summary=True`) are demoted below official policies.
 2. **Stateless evaluation default**: `POST /ask` remains strictly stateless when `session_id` is omitted so independent evaluation questions never leak context across calls; multi-turn memory activates only when `session_id` is supplied.
 3. **API key naming**: Supports `GEMINI_API_KEY` for ingestion/generation, and optional `GEMINI_API_KEY2` in `eval/run_eval.py` to separate evaluation judge quota from `/ask` quota on free tier.
-4. **Local file storage**: At 25 documents (152 chunks, `1.78 MB` embeddings matrix), an in-memory `numpy` + `BM25Okapi` index persisted to `data/processed/` avoids external vector DB infrastructure while keeping retrieval latency sub-second.
+4. **Local file storage**: At 25 documents (`75` merged chunks), an in-memory `numpy` + `BM25Okapi` index persisted to `data/processed/` avoids external vector DB infrastructure while keeping retrieval latency sub-second.
 
 ---
 
 ## Known Limitations
 
-- **Free-tier rate limits**: `gemini-embedding-001` free tier enforces 100 embed requests/minute (so initial `make ingest` across 152 chunks sleeps briefly between batches), and `gemini-3.5-flash-lite` can throttle under rapid burst evaluation without `GEMINI_API_KEY2`.
+- **Free-tier rate limits**: `gemini-embedding-001` free tier enforces 100 embed requests/minute (handled via `retryDelay` backoff during `make ingest`), and `gemini-3.5-flash-lite` can throttle under rapid burst evaluation without `GEMINI_API_KEY2`.
 - **Top-k chunk completeness on multi-section single docs**: Questions whose reference answer combines rules from two non-adjacent sections of the same policy (e.g., `P12` password length + MFA in `IT-02`, or `P02` upgrade prohibition + L5 overage exception in `TR-01`) can still miss secondary details if the generator answers narrowly or if one section dominates retrieval.
 - **In-memory session store**: `ConversationMemory` stores chat history in process memory (`max_turns=6`, `max_sessions=500`, `ttl=3600s`), so restarting the FastAPI server clears active chat sessions (while the Streamlit UI keeps messages open in browser `st.session_state`).
 - **Windows GNU `make`**: `make` is not bundled by default on Windows; run the underlying `python -m ...` / `uvicorn` / `streamlit` commands shown above if `make` is unavailable.
