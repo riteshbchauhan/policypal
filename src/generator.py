@@ -33,7 +33,7 @@ SYSTEM_PROMPT = """You are PolicyPal, the internal company policy assistant for 
 - CLOSED-WORLD KNOWLEDGE: Rely exclusively on the facts explicitly stated inside <retrieved_context>. Never use outside knowledge, general HR norms, assumptions, or extrapolation.
 - NO INVENTED NUMBERS OR RULES: Every number, currency amount, threshold, grade level, timeframe, and condition in your answer must appear verbatim in <retrieved_context>.
 - NEGATIVE / ZERO RULES ARE ANSWERABLE: If a policy explicitly prohibits an action or sets an allowance to zero (e.g., "not permitted", "0 days", "not reimbursable"), set `answerable` to `true`, state the prohibition clearly, and include any stated exceptions.
-- POLICY COMPLETENESS: Include all directly relevant conditions, exceptions, approval requirements, reductions, and coupled prerequisites found in <retrieved_context>.
+- POLICY COMPLETENESS: Include all directly relevant conditions, exceptions, approval or overage rules, reductions, coupled prerequisites, and baseline definitions (such as paired mandatory controls or the duration of a referenced employment status) found anywhere in <retrieved_context>, citing every supporting document.
 - VERSION CONFLICT RESOLUTION: If two excerpts state conflicting rules for the same policy, strictly follow the newest policy version or latest effective date and ignore the superseded rule.
 - MANDATORY REFUSAL: If <retrieved_context> does not contain sufficient information to answer the question completely and accurately, you MUST set `answerable` to `false`, set `citations` to `[]`, and set `answer` to: "The provided company policy documents do not cover this topic." Do not guess or offer partial speculation.
 
@@ -60,7 +60,7 @@ USER_PROMPT_TEMPLATE = """<conversation_history>
 {question}
 </user_question>
 
-Verify every fact against <retrieved_context> before generating the JSON response."""
+Verify every fact against <retrieved_context> and include all directly relevant conditions, exceptions, reductions, paired controls, and supporting citations before generating the JSON response."""
 
 
 class Citation(BaseModel):
@@ -78,6 +78,33 @@ class AskResponse(BaseModel):
     answer: str
     citations: list[Citation]
     answerable: bool
+
+
+class _GroundedDraft(BaseModel):
+    """Internal extract-then-answer schema ensuring conditions and prerequisites are not dropped."""
+
+    answerable: bool = Field(
+        ...,
+        description="True if <retrieved_context> answers the question (including prohibitions/zero rules); False otherwise.",
+    )
+    key_facts_and_conditions: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Every relevant rule, number, exception, approval/overage condition, reduction, "
+            "paired mandatory control, and referenced status duration found in <retrieved_context>."
+        ),
+    )
+    answer: str = Field(
+        ...,
+        description=(
+            "Complete answer incorporating ALL items from key_facts_and_conditions with inline [DOC_ID, Section] citations, "
+            "or the standard refusal message when answerable is false."
+        ),
+    )
+    citations: list[Citation] = Field(
+        default_factory=list,
+        description="Every supporting source excerpt from <retrieved_context>, or [] when answerable is false.",
+    )
 
 
 def _format_context(chunks: list[RetrievedChunk]) -> str:
@@ -182,6 +209,14 @@ def _run_with_api_retry(fn: Callable[[], _T], max_attempts: int = 4) -> _T:
     raise last_exc
 
 
+def _build_thinking_config(model: str) -> types.ThinkingConfig | None:
+    """Use minimal thinking on Gemini 3.x non-lite Flash models to minimize latency."""
+    if "lite" in model.lower() and "GEMINI_THINKING_LEVEL" not in os.environ:
+        return None
+    level = os.getenv("GEMINI_THINKING_LEVEL", "MINIMAL")
+    return types.ThinkingConfig(thinking_level=level)
+
+
 def _generate_with_retry(
     client: genai.Client,
     model: str,
@@ -189,11 +224,13 @@ def _generate_with_retry(
     max_attempts: int = 4,
 ) -> AskResponse:
     """Call Gemini structured JSON generation with rate-limit retry handling."""
+    thinking_cfg = _build_thinking_config(model)
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_PROMPT,
         temperature=0.0,
         response_mime_type="application/json",
-        response_schema=AskResponse,
+        response_schema=_GroundedDraft,
+        thinking_config=thinking_cfg,
     )
 
     def _call() -> AskResponse:
@@ -202,10 +239,25 @@ def _generate_with_retry(
             contents=user_prompt,
             config=config,
         )
-        if response.parsed is not None and isinstance(response.parsed, AskResponse):
-            return response.parsed
+        if response.parsed is not None:
+            if isinstance(response.parsed, AskResponse):
+                return response.parsed
+            if isinstance(response.parsed, _GroundedDraft):
+                return AskResponse(
+                    answer=response.parsed.answer,
+                    citations=response.parsed.citations,
+                    answerable=response.parsed.answerable,
+                )
         if response.text:
-            return AskResponse.model_validate_json(response.text)
+            try:
+                draft = _GroundedDraft.model_validate_json(response.text)
+                return AskResponse(
+                    answer=draft.answer,
+                    citations=draft.citations,
+                    answerable=draft.answerable,
+                )
+            except Exception:
+                return AskResponse.model_validate_json(response.text)
         raise RuntimeError("Gemini returned an empty response payload.")
 
     return _run_with_api_retry(_call, max_attempts=max_attempts)
@@ -233,8 +285,25 @@ class PolicyGenerator:
             self._client = get_genai_client()
         return self._client
 
+    def rewrite_with_history(
+        self,
+        question: str,
+        history: Sequence[ConversationTurn],
+        model: str | None = None,
+    ) -> str:
+        """Rewrite a follow-up question into a standalone query when prior turns exist."""
+        if not history:
+            return question
+        return self._rewrite_query(question, history, model=model or self.model)
+
     @traceable(name="Rewrite Follow-up Query", run_type="chain")
-    def _rewrite_query(self, question: str, history: Sequence[ConversationTurn]) -> str:
+    def _rewrite_query(
+        self,
+        question: str,
+        history: Sequence[ConversationTurn],
+        model: str | None = None,
+    ) -> str:
+        active_model = model or self.model
         history_block = format_history(history)
         prompt = (
             f"Conversation History:\n{history_block}\n\n"
@@ -243,11 +312,12 @@ class PolicyGenerator:
         config = types.GenerateContentConfig(
             system_instruction=REWRITE_PROMPT,
             temperature=0.0,
+            thinking_config=_build_thinking_config(active_model),
         )
 
         def _call() -> str:
             response = self.client.models.generate_content(
-                model=self.model,
+                model=active_model,
                 contents=prompt,
                 config=config,
             )
@@ -256,21 +326,12 @@ class PolicyGenerator:
         rewritten = _run_with_api_retry(_call)
         return rewritten or question
 
-    def rewrite_with_history(
-        self,
-        question: str,
-        history: Sequence[ConversationTurn],
-    ) -> str:
-        """Rewrite a follow-up question into a standalone query when prior turns exist."""
-        if not history:
-            return question
-        return self._rewrite_query(question, history)
-
     @traceable(
         name="Grounded Generation",
         run_type="chain",
         process_inputs=lambda inputs: {
             "question": inputs.get("question"),
+            "model": inputs.get("model"),
             "top_score": getattr(inputs.get("retrieval"), "top_score", None),
             "num_chunks": len(getattr(inputs.get("retrieval"), "chunks", [])),
         },
@@ -280,8 +341,10 @@ class PolicyGenerator:
         question: str,
         retrieval: RetrievalResult,
         history: Sequence[ConversationTurn] | None = None,
+        model: str | None = None,
     ) -> AskResponse:
         """Apply Layer 1 retrieval gate, then Layer 2 LLM grounded JSON generation."""
+        active_model = model or self.model
         run_tree = get_current_run_tree()
 
         # Layer 1: Pre-generation retrieval score gate.
@@ -309,7 +372,7 @@ class PolicyGenerator:
         )
 
         # Layer 2: Structured JSON grounded generation + post-generation guards.
-        raw_response = _generate_with_retry(self.client, self.model, user_prompt)
+        raw_response = _generate_with_retry(self.client, active_model, user_prompt)
         final_response = _post_process_response(raw_response, retrieval.chunks)
         if run_tree is not None and not final_response.answerable:
             run_tree.add_metadata({"refusal_layer": "layer_2_llm_grounding_gate"})

@@ -27,6 +27,7 @@ import pdfplumber
 DEFAULT_CORPUS_DIR = Path("corpus")
 DEFAULT_CHUNKS_PATH = Path("data/processed/chunks.json")
 MAX_CHUNK_CHARS = 1200
+MERGE_MAX_CHARS = 780
 
 _FOOTER_RE = re.compile(
     r"^Brightline Systems Pvt\. Ltd\.\s*\|\s*[A-Z]{2,4}-\d+\s*\|\s*Internal Page \d+\s*$"
@@ -521,6 +522,42 @@ def parse_document(path: Path) -> tuple[DocumentMetadata, list[SectionBlock]]:
     raise ValueError(f"Unsupported corpus file type: {path}")
 
 
+def _merge_adjacent_sections(
+    sections: list[SectionBlock],
+    max_chars: int = MERGE_MAX_CHARS,
+) -> list[SectionBlock]:
+    """Coalesce adjacent same-page sections up to ``max_chars`` to keep coupled rules together."""
+    if not sections:
+        return []
+
+    def _render_group(group: list[SectionBlock]) -> SectionBlock:
+        if len(group) == 1:
+            return group[0]
+        combined_section = "; ".join(s.section for s in group)
+        combined_text = "\n\n".join(f"### {s.section}\n{s.text}" for s in group)
+        return SectionBlock(
+            section=combined_section,
+            page=group[0].page,
+            text=combined_text,
+        )
+
+    merged: list[SectionBlock] = []
+    current_group: list[SectionBlock] = [sections[0]]
+
+    for sec in sections[1:]:
+        candidate_group = [*current_group, sec]
+        candidate_block = _render_group(candidate_group)
+        same_page = sec.page == current_group[0].page
+        if same_page and len(candidate_block.text) <= max_chars:
+            current_group = candidate_group
+        else:
+            merged.append(_render_group(current_group))
+            current_group = [sec]
+
+    merged.append(_render_group(current_group))
+    return merged
+
+
 def ingest_corpus(
     corpus_dir: Path = DEFAULT_CORPUS_DIR,
     output_path: Path | None = DEFAULT_CHUNKS_PATH,
@@ -537,8 +574,9 @@ def ingest_corpus(
 
     chunks: list[PolicyChunk] = []
     for meta, sections in parsed:
+        merged_sections = _merge_adjacent_sections(sections, max_chars=min(max_chunk_chars, MERGE_MAX_CHARS))
         doc_chunk_idx = 0
-        for sec in sections:
+        for sec in merged_sections:
             for piece in _split_long_section(sec.text, max_chars=max_chunk_chars):
                 doc_chunk_idx += 1
                 chunk_id = f"{meta.doc_id}::chunk_{doc_chunk_idx:03d}"

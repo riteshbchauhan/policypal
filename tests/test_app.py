@@ -94,7 +94,7 @@ def test_ingest_parses_all_25_files_and_metadata() -> None:
     doc_ids = {c.doc_id for c in chunks}
 
     assert len(doc_ids) == 25
-    assert len(chunks) >= 100
+    assert len(chunks) >= 25
 
     for chunk in chunks:
         assert chunk.doc_id
@@ -124,7 +124,7 @@ def test_ingest_tables_clean_markdown_without_duplication() -> None:
     chunks = ingest_corpus(corpus_dir=DEFAULT_CORPUS_DIR, output_path=None)
 
     tr01_hotel = next(
-        c for c in chunks if c.doc_id == "TR-01" and c.section == "5. Hotels"
+        c for c in chunks if c.doc_id == "TR-01" and "5. Hotels" in c.section
     )
     assert tr01_hotel.has_table
     assert "| Grade | Tier 1 city (INR) |" in tr01_hotel.text
@@ -134,11 +134,23 @@ def test_ingest_tables_clean_markdown_without_duplication() -> None:
     assert tr01_hotel.text.count("7,500") == 1
 
     hr08_table = next(
-        c for c in chunks if c.doc_id == "HR-08" and c.section == "2. Referral bonus amounts"
+        c for c in chunks if c.doc_id == "HR-08" and "2. Referral bonus amounts" in c.section
     )
     assert hr08_table.has_table
     assert "| L4 (Lead) | 60,000 |" in hr08_table.text
     assert hr08_table.text.count("L4 (Lead)") == 1
+
+
+def test_ingest_merges_dependent_sections_and_respects_pages() -> None:
+    chunks = ingest_corpus(corpus_dir=DEFAULT_CORPUS_DIR, output_path=None)
+
+    # IT-02 password and MFA rules must be merged into one chunk so both are retrieved together.
+    it02_chunks = [c for c in chunks if c.doc_id == "IT-02"]
+    assert any("14 characters" in c.text and "MFA" in c.text for c in it02_chunks)
+
+    # PDF page boundaries must stay isolated so every PDF chunk maps to one exact page.
+    tr01_chunks = [c for c in chunks if c.doc_id == "TR-01"]
+    assert {c.page for c in tr01_chunks} == {1, 2}
 
 
 def test_split_long_section_keeps_tables_atomic() -> None:
@@ -369,7 +381,7 @@ def test_end_to_end_live_ask() -> None:
     with TestClient(app) as client:
         health = client.get("/health")
         assert health.status_code == 200
-        assert health.json()["chunks_loaded"] >= 100
+        assert health.json()["chunks_loaded"] >= 25
 
         ans = client.post("/ask", json={"question": "What is the international hotel limit per night for an L1 employee?"})
         assert ans.status_code == 200

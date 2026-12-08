@@ -11,6 +11,7 @@ import httpx
 import streamlit as st
 
 DEFAULT_API_URL = os.getenv("POLICYPAL_API_URL", "http://127.0.0.1:8000")
+DEFAULT_UI_MODEL = os.getenv("POLICYPAL_UI_MODEL", "gemini-3.6-flash")
 
 STARTER_QUESTIONS = [
     "How many earned leave days do I get per year?",
@@ -81,8 +82,8 @@ def _ask_backend(api_url: str, question: str, session_id: str) -> tuple[dict[str
     t0 = time.perf_counter()
     resp = httpx.post(
         f"{api_url.rstrip('/')}/ask",
-        json={"question": question, "session_id": session_id},
-        timeout=60.0,
+        json={"question": question, "session_id": session_id, "model": DEFAULT_UI_MODEL},
+        timeout=90.0,
     )
     latency_s = time.perf_counter() - t0
     resp.raise_for_status()

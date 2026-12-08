@@ -8,10 +8,10 @@ PolicyPal is a grounded Retrieval-Augmented Generation (RAG) assistant that answ
 
 ## Key Capabilities
 
-- **Multi-Format Ingestion ([src/ingest.py](src/ingest.py))**: Parses PDF (`pdfplumber`), DOCX (`python-docx`), and Markdown files into 152 metadata-rich chunks (`doc_id`, `title`, `section`, `page`, `version`, `date`), extracting PDF tables cleanly as Markdown (`| col | col |`) without duplicating cell text.
+- **Multi-Format Ingestion ([src/ingest.py](src/ingest.py))**: Parses PDF (`pdfplumber`), DOCX (`python-docx`), and Markdown files into 75 metadata-rich chunks (`MERGE_MAX_CHARS = 780` coalescing coupled same-page sections such as Passwords + MFA and Rates + Reductions while keeping tables atomic and non-duplicated).
 - **Batch Embeddings ([src/embed.py](src/embed.py))**: Embeds chunks with `gemini-embedding-001` (`RETRIEVAL_DOCUMENT` / `RETRIEVAL_QUERY`) with rate-limit `retryDelay` handling and stores L2-normalized `float32` vectors in `data/processed/embeddings.npy`.
 - **Hybrid Retrieval & Reranking ([src/retriever.py](src/retriever.py))**: Combines dense cosine similarity and `rank_bm25` (`BM25Okapi`) via Reciprocal Rank Fusion (RRF, top 15), filters superseded policy versions (e.g., `HR-01` v2.0 superseded by `HR-02` v3.0), demotes summary FAQs (`GEN-01`) behind official policies, and reranks with `cross-encoder/ms-marco-MiniLM-L-6-v2` (Sigmoid) to select the top 6 chunks.
-- **Grounded Generation & Guardrails ([src/generator.py](src/generator.py))**: Uses `gemini-3.5-flash-lite` with Pydantic `response_schema=AskResponse`, a Layer 1 retrieval score cutoff (`RETRIEVAL_SCORE_THRESHOLD=0.015`), a Layer 2 XML-isolated anti-hallucination/prompt-injection system prompt, and post-generation guards enforcing `citations = []` on refusals.
+- **Grounded Generation & Guardrails ([src/generator.py](src/generator.py))**: Defaults `POST /ask` to `gemini-3.5-flash-lite` (`< 30s` API SLA) while routing interactive Streamlit UI requests to `gemini-3.6-flash` (`thinking_level="MINIMAL"`), using an internal extract-then-answer Pydantic schema (`_GroundedDraft` → `AskResponse`), Layer 1 cutoff (`0.015`), XML-isolated anti-hallucination/prompt-injection guardrails, and post-generation citation guards.
 - **FastAPI Service & Session Memory ([src/api.py](src/api.py), [src/memory.py](src/memory.py))**: Exposes `GET /health`, `POST /ask`, Swagger UI at `GET /`, and optional `session_id`-scoped follow-up query rewriting (`GET /sessions/{session_id}`, `DELETE /sessions/{session_id}`).
 - **Streamlit Chat UI ([src/ui.py](src/ui.py))**: Clean chat interface with expandable citation cards, multi-conversation sidebar, `＋ New Chat`, and per-chat `🗑` delete icon with confirmation dialog.
 - **LangSmith Tracing**: Instruments the API pipeline, query rewriting, embedding, hybrid retrieval, and Gemini calls via `@traceable` and `wrap_gemini` when `LANGSMITH_TRACING_V2=true`.
@@ -112,28 +112,28 @@ python -m eval.run_eval --questions eval/questions_public.jsonl --output data/pr
 
 Measured using [eval/run_eval.py](eval/run_eval.py) (`gemini-3.5-flash-lite` as both generator and LLM-as-a-Judge):
 
-| Metric | `v1` Baseline (`eval_v1.json`) | `v2` Tuned (`eval_v2.json`) | Delta |
-| --- | --- | --- | --- |
-| Retrieval hit rate @6 (all `source_docs`) | `1.0000` (`25/25`) | `1.0000` (`25/25`) | `0.0000` |
-| Answer correctness | `0.8000` (`24/30`) | **`0.9000` (`27/30`)** | **`+0.1000`** |
-| Citation accuracy (overall) | `0.9000` (`27/30`) | **`0.9333` (`28/30`)** | **`+0.0333`** |
-| Citation accuracy (answerable) | `0.8800` (`22/25`) | **`0.9200` (`23/25`)** | **`+0.0400`** |
-| Refusal precision | `0.7143` (`TP=5, FP=2`) | **`0.8333` (`TP=5, FP=1`)** | **`+0.1190`** |
-| Refusal recall | `1.0000` (`TP=5, FN=0`) | `1.0000` (`TP=5, FN=0`) | `0.0000` |
-| Avg latency per question | `4.169 s` | `4.787 s` | `+0.618 s` |
-| Estimated cost per 30-question run | `$0.003934` | `$0.004485` | `+$0.000551` |
+| Metric | `v1` Baseline | `v2` Prompt + Cutoff | `v3` Merged Chunks (`75`) | `v4` Extract-Then-Answer |
+| --- | --- | --- | --- | --- |
+| Retrieval hit rate @6 (all `source_docs`) | `1.0000` (`25/25`) | `1.0000` (`25/25`) | `1.0000` (`25/25`) | `1.0000` (`25/25`) |
+| Answer correctness | `0.8000` (`24/30`) | `0.9000` (`27/30`) | `0.9000` (`27/30`) | **`0.9333` (`28/30`)** |
+| Citation accuracy (overall) | `0.9000` (`27/30`) | `0.9333` (`28/30`) | **`0.9667` (`29/30`)** | **`0.9667` (`29/30`)** |
+| Citation accuracy (answerable) | `0.8800` (`22/25`) | `0.9200` (`23/25`) | **`0.9600` (`24/25`)** | **`0.9600` (`24/25`)** |
+| Refusal precision | `0.7143` (`TP=5, FP=2`) | `0.8333` (`TP=5, FP=1`) | **`1.0000` (`TP=5, FP=0`)** | **`1.0000` (`TP=5, FP=0`)** |
+| Refusal recall | `1.0000` (`TP=5, FN=0`) | `1.0000` (`TP=5, FN=0`) | `1.0000` (`TP=5, FN=0`) | `1.0000` (`TP=5, FN=0`) |
+| Avg latency per question | `4.169 s` | `4.787 s` | `6.705 s` | `6.216 s` |
+| Estimated cost per 30-question run | `$0.003934` | `$0.004485` | `$0.004373` | `$0.004729` |
 
-### Breakdown by Question Type (`v2`)
+### Breakdown by Question Type (`v4`)
 
-| Type | Count | `v1` Correct | `v2` Correct | `v2` Accuracy | `v2` Citation Accuracy |
-| --- | --- | --- | --- | --- | --- |
-| `single` | 16 | 10 | **13** | `0.8125` | `0.9375` |
-| `cross_doc` | 4 | 4 | **4** | `1.0000` | `0.7500` |
-| `table` | 3 | 3 | **3** | `1.0000` | `1.0000` |
-| `conflict` | 2 | 2 | **2** | `1.0000` | `1.0000` |
-| `unanswerable` | 5 | 5 | **5** | `1.0000` | `1.0000` |
+| Type | Count | `v1` Correct | `v2` Correct | `v4` Correct | `v4` Accuracy | `v4` Citation Accuracy |
+| --- | --- | --- | --- | --- | --- | --- |
+| `single` | 16 | 10 | 13 | **14** | **0.8750** | **1.0000** |
+| `cross_doc` | 4 | 4 | 4 | **4** | `1.0000` | `0.7500` |
+| `table` | 3 | 3 | 3 | **3** | `1.0000` | `1.0000` |
+| `conflict` | 2 | 2 | 2 | **2** | `1.0000` | `1.0000` |
+| `unanswerable` | 5 | 5 | 5 | **5** | `1.0000` | `1.0000` |
 
-> Note: `v2` metrics above were recorded prior to adding session memory, LangSmith tracing, and the hardened XML prompt template. See [EVAL_REPORT.md](EVAL_REPORT.md) for iteration details and failure-case analysis.
+> See [EVAL_REPORT.md](EVAL_REPORT.md) for iteration details (`v1` → `v4`) and failure-case analysis.
 
 ---
 

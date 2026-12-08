@@ -65,10 +65,22 @@ class RetrievalResult:
     candidates_considered: int
 
 
+_ACRONYM_EXPANSIONS: dict[str, tuple[str, ...]] = {
+    "wfh": ("work", "from", "home"),
+    "mfa": ("multi", "factor", "authentication"),
+}
+
+
 def tokenize_for_bm25(text: str) -> list[str]:
-    """Tokenize text for BM25 while normalizing numeric commas (e.g. '7,500' -> '7500')."""
+    """Tokenize text for BM25 while normalizing numeric commas and common acronyms."""
     normalized = text.replace(",", "").lower()
-    return _TOKEN_RE.findall(normalized)
+    tokens = _TOKEN_RE.findall(normalized)
+    expanded: list[str] = []
+    for tok in tokens:
+        expanded.append(tok)
+        if tok in _ACRONYM_EXPANSIONS:
+            expanded.extend(_ACRONYM_EXPANSIONS[tok])
+    return expanded
 
 
 def _version_tuple(version: str | None) -> tuple[int, ...]:

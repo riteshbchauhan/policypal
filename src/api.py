@@ -28,6 +28,10 @@ class AskRequest(BaseModel):
         default=None,
         description="Optional conversation session ID for multi-turn follow-up memory.",
     )
+    model: Optional[str] = Field(
+        default=None,
+        description="Optional Gemini generation model override (e.g. gemini-3.6-flash for UI).",
+    )
 
     @field_validator("question")
     @classmethod
@@ -118,16 +122,17 @@ def _run_ask_pipeline(
     retriever: PolicyRetriever,
     generator: PolicyGenerator,
     memory: Optional[ConversationMemory],
+    model: Optional[str] = None,
 ) -> AskResponse:
     """Execute the traced PolicyPal RAG pipeline for stateless or session-scoped queries."""
     if session_id is None or memory is None:
         retrieval = retriever.retrieve(question)
-        return generator.generate(question, retrieval)
+        return generator.generate(question, retrieval, model=model)
 
     history = memory.get_history(session_id)
-    search_query = generator.rewrite_with_history(question, history)
+    search_query = generator.rewrite_with_history(question, history, model=model)
     retrieval = retriever.retrieve(search_query)
-    response = generator.generate(search_query, retrieval, history=history)
+    response = generator.generate(search_query, retrieval, history=history, model=model)
     memory.add_turn(
         session_id,
         question,
@@ -158,6 +163,7 @@ def ask(payload: AskRequest, request: Request) -> AskResponse:
         retriever=retriever,
         generator=generator,
         memory=memory,
+        model=payload.model,
         langsmith_extra=extra,
     )
 
